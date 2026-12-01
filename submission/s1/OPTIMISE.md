@@ -61,12 +61,22 @@
 - Nút thắt trước khi sửa: loss.item() mỗi step bắt CPU chờ GPU (625 lần mỗi epoch)
 - Thay đổi (một thứ): giữ loss.detach() trên GPU, chuyển về CPU một lần ở cuối epoch (vẫn in mỗi 100 step)
 - Kỳ vọng: train img/s tăng, infer gần như không đổi
-- Số trước / sau: train ___ → ___ img/s; loss ___ → ___; infer ___ → ___ img/s; p95 ___ → ___ ms; cold ___ → ___ s; agreement ___ → ___ (so với gpu_prep, vì amp đã hoàn nguyên)
-- Vì sao: (điền sau khi đo)
+- Số trước / sau (so với gpu_prep, cùng VM `node_hash` 42270e917100; amp đã hoàn nguyên; sau = `bench_no_item.json`):
+  - train: 1108.0 → 1124.0 img/s (1.01×); epoch 9.03 → 8.90 s; loss_tail_mean 1.878 → 1.892
+  - infer: 4090.9 → 4122.1 img/s (1.01×); p95 4.34 → 4.44 ms; cold 0.170 → 0.171 s; agreement 0.995 → 0.996
+  - lượt lặp (`results/s1/control/bench_no_item_rep.json`, cùng cấu hình): train 1157.4 img/s (1.04×; epoch 8.64 s; loss 1.843); infer 3725.1 img/s (0.91×), p95 5.65 ms, cold 0.189 s, agreement 0.997
+- Vì sao:
+  - Đối chiếu kỳ vọng: đúng một phần. "Infer gần như không đổi" đúng (code infer không đổi, kết quả nằm trong nhiễu). "Train tăng" chỉ đúng về chiều: cả hai lượt đều cao hơn gpu_prep (+1.4% và +4.5%) nhưng độ lớn nằm trong nhiễu, nên không xác nhận được là có tăng.
+  - Train có phân biệt được với nhiễu không: hai lượt no_item lệch nhau 3.0% (1124.0 và 1157.4). Ở workers8 và amp, hai lượt cùng cấu hình lệch 2.7% và 5.7%. Mức +1.4% nhỏ hơn hẳn nhiễu đó; +4.5% nằm trong khoảng nhiễu. Kết luận: "không đổi hoặc tăng nhẹ, tối đa vài phần trăm", không kết luận là "tăng". Loss 1.878 → 1.892 / 1.843 cũng chỉ là nhiễu huấn luyện; bỏ `.item()` không đổi phép tính.
+  - Vì sao tăng ít: mỗi step train mất khoảng 14.2 ms (gpu_prep 14.44 ms, no_item 14.24 / 13.82 ms), nên mức chênh đo được chỉ 0.2–0.6 ms/step. Nếu GPU là bên bận, `loss.item()` chỉ làm CPU chờ GPU xong step; thời gian GPU bận không đổi, nên mức tiết kiệm tối đa là khoảng trống GPU rảnh sau mỗi lần đồng bộ (lúc CPU phóng kernel đầu tiên của step kế), cỡ vài trăm micro giây. Ngoài ra, nhiều khả năng mỗi step đã có một lần đồng bộ khác: dữ liệu `x.to(device)` đi từ bộ nhớ không pin, và theo tài liệu CUDA thì sao chép từ bộ nhớ pageable sẽ chờ công việc trước đó trong stream xong. Vì vậy bỏ `.item()` không loại bỏ hết đồng bộ. Chưa kiểm chứng trong repo.
+  - Infer: không đổi code infer, nhưng hai lượt lệch nhau 10.7% (4122.1 và 3725.1 img/s), p95 lệch 4.44 và 5.65 ms (+27%). Thời gian forward `infer_step` là 0.439 s và 0.488 s (+11%), còn phần ngoài forward gần như không đổi (0.046 / 0.049 s), nên nhiễu nằm ở tốc độ GPU của VM chứ không ở pipeline. Đây là thước đo nhiễu trực tiếp của infer: cùng code vẫn lệch cỡ 11%.
+  - Mức tối thiểu cho kết luận ở `infer_bs256`: chênh lệch img/s phải vượt khoảng 11% (nhiễu của infer, 10.7% ở đây, 11.1% ở amp, 16% ở workers8) và nhất quán ở cả hai lượt; với p95, nhiễu đã quan sát lên tới ~27% nên chỉ kết luận khi thay đổi lớn hơn rõ rệt. Nên so khoảng giá trị của hai lượt, không so một lượt đơn.
+  - Quyết định: giữ thay đổi này trong pipeline (không tốn thêm gì, không đổi tính đúng: loss và agreement đều trong ngưỡng) nhưng không tính là một cải thiện đã chứng minh. `infer_bs256` so với no_item.
 
 ## infer_bs256
 - Nút thắt trước khi sửa: infer đã ở mức 88% trần forward của batch 16 (3.44 ms/batch); nghi vấn batch 16 quá nhỏ để GPU chạy hết công suất, cần đo
 - Thay đổi (một thứ): INFER_BATCH 16 → 256
 - Kỳ vọng: infer img/s tăng rõ, p95 mỗi batch tăng
+- Lưu ý khi đọc kết quả: INFER_BATCH 256 chỉ cho 8 batch (< 20), nên `bench.py` lấy p95 bằng độ trễ lớn nhất của một batch, và p95 theo batch 256 không so trực tiếp được với p95 theo batch 16; so sánh chính là img/s và thời gian tổng. Chỉ kết luận khi chênh lệch vượt nhiễu đã đo (~11% ở img/s).
 - Số trước / sau: train ___ → ___ img/s; loss ___ → ___; infer ___ → ___ img/s; p95 ___ → ___ ms; cold ___ → ___ s; agreement ___ → ___ (so với no_item)
 - Vì sao: (điền sau khi đo)
