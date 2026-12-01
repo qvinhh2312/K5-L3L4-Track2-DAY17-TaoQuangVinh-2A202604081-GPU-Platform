@@ -90,3 +90,10 @@
   - Cái giá phải trả cho throughput gấp đôi: độ trễ mỗi batch tăng 6–7.6 lần (p50 3.41 → 25.85 ms, p95 4.44 → 26.84 ms), vì mọi yêu cầu trong batch phải chờ cả batch xong; trong dịch vụ thật còn phải chờ gom đủ batch. Phụ phí nhỏ: cold 0.171 → 0.193 s (+0.022 s, đúng bằng phần chênh thời gian của batch đầu tiên, 256 ảnh so với 16 ảnh); agreement 0.995 / 0.992 vẫn trên ngưỡng 0.98.
   - Với SLO 200 ms (dùng cho S3): một batch 256 xử lý trong ~26–27 ms, nhưng SLO tính cả thời gian chờ gom batch. Với λ yêu cầu/giây vào một replica, yêu cầu đến đầu tiên phải chờ tối đa khoảng 255/λ giây để đủ 256. Điều kiện 255/λ + 27 ms ≤ 200 ms cho λ ≥ ~1,470 yêu cầu/giây mỗi replica. Dưới mức đó nên gom batch động: chờ tối đa W ms rồi chạy với B ≈ λ·W, độ trễ xấu nhất ≈ W + t(B) với t(B) ≈ 1.9 + 0.094·B ms; ví dụ λ = 200 yêu cầu/giây, W = 50 ms cho B ≈ 10, tức ~53 ms. Chưa tính mạng, giải mã ảnh thật, hàng đợi; và p95 thật cần nhiều hơn 8 batch để tính.
   - Train: không liên quan đến thay đổi này. Cùng code train với no_item, bốn lượt cho 1124.0, 1157.4, 1169.9 và 1128.5 img/s (lệch tối đa 4.1%), cũng là thước đo nhiễu của train.
+
+## train_bs64
+- Nút thắt trước khi sửa: train ở BATCH_SIZE=16 chạy 625 step mỗi epoch; mỗi step trả chi phí cố định (launch kernel, optimizer, đồng bộ), và với ResNet-18 trên ảnh 64x64 GPU còn nhàn rỗi. Bằng chứng: ở infer, batch 256 đã cho 4.93×, và mô hình t(B) ≈ 1.9 + 0.094·B ms cho thấy chi phí cố định chiếm phần đáng kể ở batch nhỏ.
+- Thay đổi (một thứ): BATCH_SIZE 16 → 64, giữ nguyên lr, momentum và mọi thứ khác.
+- Kỳ vọng (ghi trước khi đo): train img/s tăng, khoảng 1.5–2× so với gpu_prep; infer không đổi. Rủi ro: số step giảm 4 lần với cùng lr 0.05 nên loss_tail_mean có thể cao hơn, vì vậy phải kiểm tra loss guard (≤ 2.196). Nếu vượt guard, kết luận là "tăng tốc nhưng không dùng được" và hoàn nguyên.
+- Số trước / sau: (điền sau khi đo)
+- Vì sao: (điền sau khi đo)
