@@ -42,16 +42,26 @@
 
 ## amp
 - Nút thắt trước khi sửa: move + compute chiếm ~98.5% bước train (19.04/19.32 ms) và infer_step chiếm 91% thời gian infer, tất cả chạy fp32
-- Thay đổi (một thứ): mixed precision fp16: autocast cho train (kèm GradScaler) và infer; NUM_WORKERS trả về 0
+- Thay đổi (một thứ): mixed precision fp16: autocast cho train (kèm GradScaler) và infer; NUM_WORKERS trả về 0 (trọng số giữ fp32, autocast ép kiểu trong mỗi lần gọi)
 - Kỳ vọng: compute nhanh hơn nhờ tensor core của T4, mức tăng ở batch 16 có thể nhỏ; loss ≤ 2.196, agreement ≥ 0.98
-- Số trước / sau: train ___ → ___ img/s; loss ___ → ___; infer ___ → ___ img/s; p95 ___ → ___ ms; cold ___ → ___ s; agreement ___ → ___ (so với gpu_prep)
-- Vì sao: (điền sau khi đo)
+- Số trước / sau (so với gpu_prep, cùng VM `node_hash` 42270e917100; sau = `bench_amp.json`):
+  - train: 1108.0 → 1045.8 img/s (0.94×); epoch 9.03 → 9.56 s; loss_tail_mean 1.878 → 1.863
+  - infer: 4090.9 → 3744.8 img/s (0.92×); p50 3.44 → 3.52 ms; p95 4.34 → 5.88 ms; cold 0.170 → 0.192 s; agreement 0.995 → 0.995
+  - lượt lặp (`results/s1/control/bench_amp_rep.json`, cùng cấu hình): train 1105.5 img/s (epoch 9.05 s, loss 1.863); infer 3370.1 img/s (0.82×), p50 4.13 ms, p95 5.59 ms, cold 0.263 s, agreement 0.995
+- Vì sao:
+  - Đối chiếu kỳ vọng: sai về chiều. Kỳ vọng là compute nhanh hơn (tăng nhỏ); thực tế train không tăng và infer chậm đi. Hai điều kiện an toàn vẫn đạt: loss 1.863 ≤ 2.196 và agreement 0.995 ≥ 0.98.
+  - Train: chưa đủ cơ sở để nói train "giảm". Hai lượt amp cho 1045.8 và 1105.5 img/s, lệch nhau 5.7%; lượt thứ hai ngang gpu_prep (1105.5 so với 1108.0, −0.2%), lượt đầu thấp hơn 5.6%. Mức giảm trung bình (~2.9%) nhỏ hơn độ lệch giữa hai lượt, nên chỉ kết luận được rằng fp16 không làm train nhanh hơn. Loss không đổi ý nghĩa.
+  - Infer: chậm đi rõ hơn và cả hai lượt cùng chiều: 3744.8 và 3370.1 img/s (−8.5% và −17.6%), p95 5.88 và 5.59 ms so với 4.34 ms. Hai lượt lệch nhau 11.1%, nên độ lớn chỉ nêu được theo khoảng. Toàn bộ phần chậm nằm trong forward: `infer_step` tăng từ 0.443 s lên 0.485 s (+9.5%) và 0.537 s (+21%), còn phần ngoài forward gần như không đổi (0.046 → 0.049 / 0.056 s).
+  - Vì sao fp16 không giúp ở batch 16: `infer_step` mất khoảng 3.4 ms cho 16 ảnh, và ảnh 64×64 qua ResNet-18 chỉ còn bản đồ đặc trưng 2×2 ở tầng cuối, nên mỗi kernel làm rất ít việc. Nếu forward bị giới hạn bởi thông lượng nhân fp32, chuyển sang fp16 phải làm nó nhanh hơn; nó không nhanh hơn, nên nhiều khả năng thời gian nằm ở chi phí cố định mỗi kernel (phóng kernel, các phép bộ nhớ trên tensor nhỏ) chứ không ở thông lượng tính. Tensor core chỉ có lợi khi mỗi kernel có khối lượng tính lớn. Đây là suy luận từ số đo, chưa profile riêng cho infer.
+  - Chi phí thêm của autocast: nhiều khả năng autocast thêm các kernel ép kiểu (trọng số fp32 → fp16 trong mỗi lần gọi `infer_step`) và có thể thêm chuyển layout vì chưa dùng `channels_last`. Với 3.4 ms mỗi batch, mỗi kernel phụ đều lộ ra: p50 chỉ tăng 0.08 ms nhưng thời gian trung bình mỗi batch tăng 3.54 → 3.88 ms (lượt lặp 4.30 ms) và p95 tăng 1.25–1.54 ms. Chưa kiểm chứng riêng.
+  - Train có thêm GradScaler (unscale, kiểm inf mỗi step). Theo mã nguồn PyTorch, `scaler.step` đọc cờ inf về CPU nên đồng bộ CPU–GPU mỗi step (chưa kiểm chứng trong repo); điều này góp phần giải thích vì sao train không nhanh hơn.
+  - Ảnh hưởng đến kế hoạch: đây là thay đổi thứ hai không giúp (sau workers8). Quyết định: hoàn nguyên pipeline về code gpu_prep (`git checkout 2171ac5 -- lab/s1/pipeline.py`), nên `no_item` được so với gpu_prep, không so với amp. Nếu giữ amp thì `no_item` gần như vô hiệu, vì `scaler.step` đã đồng bộ mỗi step. Với `infer_bs256`: batch 256 làm mỗi kernel lớn hơn và chia chi phí cố định cho nhiều ảnh, nên đó cũng là điều kiện để thử lại fp16 cho infer; chỉ thử như một tag riêng sau khi có kết quả `infer_bs256`.
 
 ## no_item
 - Nút thắt trước khi sửa: loss.item() mỗi step bắt CPU chờ GPU (625 lần mỗi epoch)
 - Thay đổi (một thứ): giữ loss.detach() trên GPU, chuyển về CPU một lần ở cuối epoch (vẫn in mỗi 100 step)
 - Kỳ vọng: train img/s tăng, infer gần như không đổi
-- Số trước / sau: train ___ → ___ img/s; loss ___ → ___; infer ___ → ___ img/s; p95 ___ → ___ ms; cold ___ → ___ s; agreement ___ → ___ (so với amp)
+- Số trước / sau: train ___ → ___ img/s; loss ___ → ___; infer ___ → ___ img/s; p95 ___ → ___ ms; cold ___ → ___ s; agreement ___ → ___ (so với gpu_prep, vì amp đã hoàn nguyên)
 - Vì sao: (điền sau khi đo)
 
 ## infer_bs256
