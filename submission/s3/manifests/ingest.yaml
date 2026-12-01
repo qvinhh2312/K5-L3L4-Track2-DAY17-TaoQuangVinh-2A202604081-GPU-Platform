@@ -1,0 +1,32 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ingest-preprocess
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app: ingest-preprocess}
+  template:
+    metadata:
+      labels: {app: ingest-preprocess}
+    spec:
+      containers:
+        - name: ingest
+          image: registry.example.com/logix/ingest:1.0
+          resources:
+            requests: {cpu: "4", memory: 2Gi}
+          readinessProbe:
+            httpGet: {path: /ready, port: 8080}
+            periodSeconds: 5
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: ingest-preprocess
+spec:
+  scaleTargetRef: {name: ingest-preprocess}
+  minReplicaCount: 3
+  maxReplicaCount: 12
+  triggers:
+    - type: rabbitmq
+      metadata: {queueName: parcel-images, mode: QueueLength, value: "500"}

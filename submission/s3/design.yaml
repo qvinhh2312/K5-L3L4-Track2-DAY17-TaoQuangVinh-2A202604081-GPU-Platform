@@ -1,0 +1,57 @@
+# Section 3 · LogiX-VN parcel image classification
+app:
+  name: "LogiX-VN parcel image classification"
+  one_line: "Camera trên băng chuyền phân loại bưu kiện gửi ảnh 32x32 để phân loại loại hàng/tuyến; nhân viên trung tâm khai thác dùng kết quả để rẽ nhánh băng chuyền."
+load:
+  peak_rps: 20000
+  peak_to_avg: 4
+  slo_p95_ms: 200
+  assumption_why: "Giả định của mình (không đo): ~60 line băng chuyền x ~330 ảnh/s mỗi line vào giờ cao điểm cuối ngày; trung bình ngày = 20000/4 = 5000 ảnh/s vì ban đêm gần như nghỉ."
+tiers:
+  - name: ingest-preprocess
+    kind: Deployment
+    bound: cpu
+    load_share: 1.0
+    per_replica_rps: 2500      # giả định: 1 pod 4 vCPU giải mã + gom ảnh; KHÔNG đo, tăng pod chứ không tăng process vì Amdahl s~0.3 (S2)
+    target_util: 0.7
+    replicas_peak: 12          # ceil(20000/(2500*0.7)) = ceil(11.43)
+    replicas_min: 3
+    latency_s: 0.02
+    in_flight: 400             # 20000 * 0.02
+    cold_start_s: 5
+    scale_signal: queue_depth
+    gpu: {type: none, per_replica: 0, sharing: none}
+  - name: gpu-classifier
+    kind: Deployment
+    bound: gpu
+    load_share: 1.0
+    per_replica_rps: 8987.327607428775   # S1: infer batch 256 trên T4
+    target_util: 0.7
+    replicas_peak: 4           # ceil(20000/(8987.33*0.7)) = ceil(3.18)
+    replicas_min: 2
+    latency_s: 0.05            # <=20 ms chờ gom batch + ~27 ms p95 batch 256 + dự phòng
+    in_flight: 1000            # 20000 * 0.05
+    cold_start_s: 0.19334866600001988
+    scale_signal: concurrency
+    gpu: {type: nvidia-t4, per_replica: 1, sharing: dedicated}
+evidence:
+  from_s1: {X_gpu_img_s: 8987.327607428775, T_cold_s: 0.19334866600001988}
+  from_s2: {queue_policy_p95_wait_s: 1, cpu_policy_p95_wait_s: 215}
+cost:
+  gpu_hour_usd: 0.526          # AWS g4dn.xlarge on-demand (gồm VM), us-east-1
+  gpu_hours_per_day_min: 48    # 2 replica x 24 h
+  gpu_hours_per_day_peak: 96   # 4 replica x 24 h nếu cấp tĩnh theo đỉnh
+  usd_per_1k_requests: 0.0000731  # autoscale ~60 GPU-giờ/ngày x 0.526 / 432 triệu ảnh/ngày x 1000
+failure_modes:
+  - what: "Pod GPU chưa nạp xong model nhưng đã nhận traffic"
+    detect: "Tỉ lệ 5xx/timeout tăng ngay sau rollout; readiness probe /ready fail"
+    respond: "readinessProbe chỉ pass sau khi nạp model + warm-up 1 batch; rollout maxUnavailable=0"
+  - what: "Burst đầu ca làm hàng đợi ảnh dài nhưng CPU vẫn thấp (đúng như policy cpu ở S2: p95 chờ 215 s, CPU ~15%)"
+    detect: "queue_depth > 2000 ảnh hoặc p95 chờ > 1 s"
+    respond: "Scale theo queue_depth/concurrency (KEDA), không theo CPU; cộng headroom λ x T_cold; giữ min 2 replica GPU"
+  - what: "Một node T4 chết hoặc bị preempt, còn lại không đủ chỗ"
+    detect: "DCGM_FI_DEV_GPU_UTIL = 0 / node NotReady, số replica Ready < replicas_min"
+    respond: "Rải replica bằng topologySpreadConstraints, PodDisruptionBudget minAvailable=1; load shedding bỏ ảnh trùng, trả nhãn 'kiểm tra tay'"
+  - what: "Gom batch làm tăng độ trễ khi tải thấp (chờ đủ 256 ảnh)"
+    detect: "p95 end-to-end > 200 ms ban đêm trong khi GPU util thấp"
+    respond: "Dynamic batching với timeout cứng 20 ms thay vì chờ đủ batch"

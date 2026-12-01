@@ -1,0 +1,33 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-classifier
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: gpu-classifier}
+  strategy:
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  template:
+    metadata:
+      labels: {app: gpu-classifier}
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: gpu-classifier}
+      containers:
+        - name: classifier
+          image: registry.example.com/logix/resnet18-serve:1.0
+          env:
+            - {name: MAX_BATCH, value: "256"}
+            - {name: BATCH_TIMEOUT_MS, value: "20"}
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+          readinessProbe:
+            httpGet: {path: /ready, port: 8000}
+            initialDelaySeconds: 5
+            periodSeconds: 3
