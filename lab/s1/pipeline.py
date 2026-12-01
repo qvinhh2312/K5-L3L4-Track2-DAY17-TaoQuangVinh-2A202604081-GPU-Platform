@@ -15,12 +15,12 @@ Contract with the frozen benchmark (lab/s1/bench.py) — keep these names:
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 import torch
 import torch.nn.functional as F
 import torchvision
-import torchvision.transforms as T
-from PIL import Image
 
 from lab.common import DATA
 
@@ -32,21 +32,40 @@ MEAN, STD = (0.491, 0.482, 0.447), (0.247, 0.243, 0.262)
 
 
 class ParcelImages(torch.utils.data.Dataset):
+    """Returns raw uint8 CHW 32x32 images; resize and normalise happen on the device."""
+
     def __init__(self, split: str):
         d = np.load(DATA / "cifar10k.npz")
-        self.x, self.y = d[f"x_{split}"], d[f"y_{split}"]
-        self.tf = T.Compose([T.ToTensor(), T.Normalize(MEAN, STD)])
+        self.x = torch.from_numpy(d[f"x_{split}"]).permute(0, 3, 1, 2).contiguous()
+        self.y = d[f"y_{split}"]
 
     def __len__(self):
         return len(self.y)
 
     def __getitem__(self, i):
-        img = Image.fromarray(self.x[i]).resize((IMAGE_SIZE, IMAGE_SIZE), Image.BILINEAR)
-        return self.tf(img), int(self.y[i])
+        return self.x[i], int(self.y[i])
+
+
+@lru_cache(maxsize=None)
+def _mean_std(device):
+    mean = torch.tensor(MEAN, device=device).view(1, 3, 1, 1)
+    std = torch.tensor(STD, device=device).view(1, 3, 1, 1)
+    return mean, std
+
+
+def preprocess(x):
+    """uint8 NCHW batch (already on the device) -> normalised fp32 at IMAGE_SIZE."""
+    x = F.interpolate(x.float(), size=(IMAGE_SIZE, IMAGE_SIZE), mode="bilinear", align_corners=False)
+    x = x.round_().div_(255.0)  # PIL resizes in uint8, so round to stay close to the reference
+    mean, std = _mean_std(x.device)
+    return x.sub_(mean).div_(std)
 
 
 def build_model() -> torch.nn.Module:
-    return torchvision.models.resnet18(num_classes=10)
+    model = torchvision.models.resnet18(num_classes=10)
+    # Runs before every forward (train, inference and profiler); state_dict keys are unchanged.
+    model.register_forward_pre_hook(lambda _module, args: (preprocess(args[0]),))
+    return model
 
 
 def make_optimizer(model):
