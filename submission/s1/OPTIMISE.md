@@ -5,7 +5,7 @@
   - Train: chờ dữ liệu 6.15 ms/step (26%), move + compute 17.39 ms/step (74%). GPU phải đợi CPU cấp batch.
   - Nghi vấn phụ, chưa kiểm chứng: `loss.item()` mỗi step bắt CPU chờ GPU, và compute chạy fp32. Profile không tách được move và compute, nên sẽ xử lý bằng các tag sau.
   - Sửa đầu tiên: chuyển resize và normalize sang GPU (tag `gpu_prep`).
-- Đối chứng cùng session Colab với `gpu_prep` (tag `baseline_ctrl`, code baseline, file `results/s1/control/bench_baseline_ctrl.json`, pipeline_sha `39106c29a962b173`, trùng với baseline gốc): train 845.7 img/s (epoch 11.82 s), loss 1.826; infer 1616.5 img/s, p50 3.96 ms, p95 4.75 ms, cold 0.291 s, agreement 1.000; `infer_step` 0.513/1.237 s (41%). GPU Colab chênh khoảng 10% giữa các session, nên mỗi tag có hai mốc so sánh: baseline gốc và baseline_ctrl. Lượt này không phải lượt tối ưu; nó nằm trong thư mục con `control/` vì `status`, `grade` và `s1 report` chỉ quét `results/s1/bench_*.json`.
+- Đối chứng cùng session Colab với `gpu_prep` (tag `baseline_ctrl`, code baseline, file `results/s1/control/bench_baseline_ctrl.json`, pipeline_sha `39106c29a962b173`, trùng với baseline gốc): train 845.7 img/s (epoch 11.82 s), loss 1.826; infer 1616.5 img/s, p50 3.96 ms, p95 4.75 ms, cold 0.291 s, agreement 1.000; `infer_step` 0.513/1.237 s (41%). GPU Colab chênh khoảng 10% giữa các session (baseline gốc đo trên VM `node_hash` fed5e10519d8; `baseline_ctrl`, `gpu_prep` và `workers8` đo trên cùng một VM, `node_hash` 42270e917100), nên mỗi tag có hai mốc so sánh: baseline gốc và baseline_ctrl. Lượt này không phải lượt tối ưu; nó nằm trong thư mục con `control/` vì `status`, `grade` và `s1 report` chỉ quét `results/s1/bench_*.json`.
 
 ## gpu_prep
 - Nút thắt trước khi sửa: infer: ~60% thời gian (0.657/1.096 s) nằm ngoài infer_step; train: chờ dữ liệu 6.15 ms/step (26%). Code resize + normalize từng ảnh bằng PIL trên CPU, NUM_WORKERS=0
@@ -27,8 +27,18 @@
 - Nút thắt trước khi sửa: sau gpu_prep, chờ dữ liệu chỉ còn 0.28 ms/step (~1.5% của 19.32 ms), nên nạp dữ liệu không còn là nút thắt; kiểm tra xem thêm worker có giúp hay làm chậm
 - Thay đổi (một thứ): NUM_WORKERS 0 → 8
 - Kỳ vọng: không giúp: máy chỉ có 2 vCPU, dữ liệu đã nằm trong RAM, thêm chi phí tạo process và truyền dữ liệu
-- Số trước / sau: train ___ → ___ img/s; loss ___ → ___; infer ___ → ___ img/s; p95 ___ → ___ ms; cold ___ → ___ s; agreement ___ → ___ (so với gpu_prep)
-- Vì sao: (điền sau khi đo)
+- Số trước / sau (so với gpu_prep, cùng VM; sau = `bench_workers8.json`):
+  - train: 1108.0 → 974.7 img/s (0.88×); epoch 9.03 → 10.26 s; loss_tail_mean 1.878 → 1.856
+  - infer: 4090.9 → 1975.6 img/s (0.48×); p95 4.34 → 5.60 ms; cold 0.170 → 0.322 s; agreement 0.995 → 0.996
+  - lượt lặp (`results/s1/control/bench_workers8_rep.json`, cùng cấu hình, chạy cách lượt đầu khoảng 27 s): train 1001.1 img/s (epoch 9.99 s, loss 1.857); infer 1651.9 img/s (0.40×), p50 4.62 ms, p95 7.07 ms, cold 0.497 s, agreement 0.993
+- Vì sao:
+  - Đối chiếu kỳ vọng: đúng. 8 worker không giúp, còn làm chậm cả train lẫn infer ở cả hai lượt đo.
+  - Dữ liệu không còn là nút thắt: sau gpu_prep, chờ dữ liệu chỉ 0.28 ms/step (~1.5% bước), nên thêm worker nhiều nhất chỉ cứu được phần đó. Dataset là tensor uint8 nằm sẵn trong RAM và `__getitem__` chỉ lấy một lát cắt, nên không có gì để song song hoá; worker chỉ thêm chi phí.
+  - Chi phí của 8 worker trên máy 2 vCPU, đo ở các cột: (1) cold 0.170 → 0.322 s (+0.15 s; lượt lặp 0.497 s), vì phải khởi động 8 process; (2) p95 4.34 → 5.60 ms (lượt lặp 7.07 ms) và p50 3.44 → 3.90 ms, thời gian forward `infer_step` 0.443 → 0.523 s: nhiều khả năng do 8 process tranh 2 vCPU với process chính đang phóng kernel (chưa kiểm chứng riêng); (3) phần nằm ngoài forward của infer tăng từ 0.046 s lên 0.489 s (lượt lặp 0.605 s), nhiều khả năng gồm khởi động worker và chuyển batch qua IPC.
+  - Vì sao infer giảm nhiều hơn train: chi phí cố định (khởi động worker, IPC) là chi phí tuyệt đối không lớn, nhưng chia cho thời gian rất khác nhau. Train chạy 625 batch trong ~9 s, epoch chỉ tăng +1.23 s (+14%). Infer chỉ có 125 batch trong ~0.49 s, và vòng `for x, _ in loader` của bench nằm trong khoảng thời gian được đo, nên phần tăng 0.443 s bằng khoảng 91% tổng thời gian cũ. Vì dữ liệu đã nằm trong RAM, không có lợi ích nào bù lại.
+  - Độ ổn định: lượt lặp tệ hơn lượt đầu ở infer (1975.6 → 1651.9 img/s, −16%; p95 5.60 → 7.07 ms; cold 0.322 → 0.497 s) dù cùng cấu hình và cùng VM. Mức chênh 16% giữa hai lượt cùng cấu hình lớn hơn mức chênh 11.4% giữa hai phiên của baseline, nên cấu hình 8 worker trên 2 vCPU kém ổn định, nhất là ở infer. Ở train, lượt lặp lại tốt hơn một chút (974.7 → 1001.1 img/s, +2.7%).
+  - Mức kết luận: cả hai lượt đều thấp hơn gpu_prep, nên kết luận "không giúp" chắc chắn; độ lớn thì chỉ nêu được khoảng: train chậm 9.6–12.0%, infer chậm 2.1–2.5 lần.
+  - Loss 1.878 → 1.856 / 1.857 và agreement 0.996 / 0.993: không đổi ý nghĩa, worker không ảnh hưởng tính đúng. Quyết định: hoàn nguyên `NUM_WORKERS = 0`; các tag sau so với gpu_prep.
 
 ## amp
 - Nút thắt trước khi sửa: move + compute chiếm ~98.5% bước train (19.04/19.32 ms) và infer_step chiếm 91% thời gian infer, tất cả chạy fp32
