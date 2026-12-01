@@ -1,23 +1,37 @@
 ## baseline
 - Số đo: train 764.8 img/s (epoch 13.08 s), loss cuối 1.909; infer 1824 img/s, p50 3.45 ms, p95 4.00 ms, cold 0.279 s, agreement 1.000
-- Nút thắt tôi thấy (kèm bằng chứng): infer_step chỉ chiếm 0.439/1.096 s (~40%); profile train: chờ dữ liệu 6.15 ms, compute 17.39 ms mỗi step
+- Nút thắt tôi thấy (kèm bằng chứng): **chuẩn bị dữ liệu trên CPU (data-bound), không phải GPU compute.** `ParcelImages.__getitem__` resize và normalize từng ảnh bằng PIL/torchvision, trong 1 process (`NUM_WORKERS=0`), rồi mới chuyển float32 sang GPU.
+  - Infer: 2000 ảnh mất 1.096 s, nhưng `infer_step` chỉ chiếm 0.439 s (~40%). 0.657 s (~60%) nằm ngoài forward. Forward thuần đạt khoảng 4554 img/s, trong khi đo được 1824 img/s.
+  - Train: chờ dữ liệu 6.15 ms/step (26%), move + compute 17.39 ms/step (74%). GPU phải đợi CPU cấp batch.
+  - Nghi vấn phụ, chưa kiểm chứng: `loss.item()` mỗi step bắt CPU chờ GPU, và compute chạy fp32. Profile không tách được move và compute, nên sẽ xử lý bằng các tag sau.
+  - Sửa đầu tiên: chuyển resize và normalize sang GPU (tag `gpu_prep`).
+- Đối chứng cùng session Colab với `gpu_prep` (tag `baseline_ctrl`, code baseline, file `results/s1/control/bench_baseline_ctrl.json`, pipeline_sha `39106c29a962b173`, trùng với baseline gốc): train 845.7 img/s (epoch 11.82 s), loss 1.826; infer 1616.5 img/s, p50 3.96 ms, p95 4.75 ms, cold 0.291 s, agreement 1.000; `infer_step` 0.513/1.237 s (41%). GPU Colab chênh khoảng 10% giữa các session, nên mỗi tag có hai mốc so sánh: baseline gốc và baseline_ctrl. Lượt này không phải lượt tối ưu; nó nằm trong thư mục con `control/` vì `status`, `grade` và `s1 report` chỉ quét `results/s1/bench_*.json`.
 
 ## gpu_prep
 - Nút thắt trước khi sửa: infer: ~60% thời gian (0.657/1.096 s) nằm ngoài infer_step; train: chờ dữ liệu 6.15 ms/step (26%). Code resize + normalize từng ảnh bằng PIL trên CPU, NUM_WORKERS=0
-- Thay đổi (một thứ): bỏ PIL trong __getitem__, đưa uint8 lên GPU rồi resize + normalize trên GPU
+- Thay đổi (một thứ): bỏ PIL trong __getitem__, đưa uint8 lên GPU rồi resize + normalize trên GPU (dataset trả uint8 32×32; `preprocess` chạy trong forward_pre_hook)
 - Kỳ vọng: chờ dữ liệu giảm, img/s train và infer tăng; p95 có thể tăng nhẹ do tiền xử lý nằm trong infer_step; agreement vẫn ≥ 0.98
-- Số trước / sau: train 764.8 → ___ img/s; loss 1.909 → ___; infer 1824 → ___ img/s; p95 4.00 → ___ ms; cold 0.279 → ___ s; agreement 1.000 → ___
-- Vì sao: (điền sau khi đo)
+- Số trước / sau (trước = baseline gốc / baseline_ctrl cùng session; sau = `bench_gpu_prep.json`):
+  - train: 764.8 / 845.7 → 1108.0 img/s (1.45× / 1.31×); epoch 13.08 / 11.82 → 9.03 s; loss_tail_mean 1.909 / 1.826 → 1.878
+  - infer: 1824.0 / 1616.5 → 4090.9 img/s (2.24× / 2.53×); p50 3.45 / 3.96 → 3.44 ms; p95 4.00 / 4.75 → 4.34 ms; cold 0.279 / 0.291 → 0.170 s; agreement 1.000 → 0.995
+- Vì sao:
+  - Infer: thời gian forward (`infer_step`) là 0.439 s ở baseline gốc, 0.513 s ở baseline_ctrl và 0.443 s ở gpu_prep: gần như không đổi so với baseline gốc, giảm 0.07 s so với baseline_ctrl. Tổng thời gian giảm từ 1.096 s (gốc) / 1.237 s (ctrl) xuống 0.489 s. Phần nằm ngoài forward giảm từ 0.657 s (gốc) / 0.724 s (ctrl) xuống 0.046 s, tức phần lớn mức tăng đến từ việc bỏ tiền xử lý CPU. Forward giờ chiếm 91% thời gian (trước ~40%), nên nút thắt chuyển từ CPU sang GPU. Trần forward ở batch 16 khoảng 16 / 3.44 ms ≈ 4650 img/s, đã đạt 88% (4091).
+  - Train: profile gpu_prep (`results/s1/profile_gpu_prep_summary.json`) cho thấy chờ dữ liệu giảm từ 6.15 xuống 0.28 ms/step, còn move + compute tăng từ 17.39 lên 19.04 ms (+1.65 ms). Mức tăng này có hai nguyên nhân mà hai profile không tách được: (1) resize + normalize trước đây tính vào "chờ dữ liệu", nay chạy trong `forward_pre_hook`, tức nằm trong `model(x)` và được tính vào compute; (2) chênh lệch giữa hai phiên máy. Tổng bước giảm từ 23.54 xuống 19.32 ms, tức 1.22× theo profile, còn `bench` cho 1.31× (so với baseline_ctrl).
+  - Giới hạn 1.35× = 1/(1−0.26) suy ra từ profile của baseline gốc, nơi chờ dữ liệu chiếm 26% bước. Mức 1.31× so với baseline_ctrl (cùng VM) nằm dưới giới hạn, khớp với lý thuyết. Mức 1.45× so với baseline gốc vượt giới hạn vì baseline gốc được đo ở phiên máy chậm hơn: cùng code gốc, train 764.8 (gốc) so với 845.7 img/s (ctrl), chênh 10.6%, và 1.31 × 1.106 ≈ 1.45. Phần vượt là do chênh lệch giữa hai phiên, không phải do thay đổi code. Phần còn lại (fp32 compute, `.item()`) chưa xử lý nên train tăng ít hơn infer.
+  - Truyền dữ liệu: mỗi ảnh uint8 32×32 là 3,072 B, so với 49,152 B khi gửi float32 64×64, giảm 16 lần.
+  - So với kỳ vọng: đúng ở chờ dữ liệu, img/s và agreement. Về độ trễ mỗi batch, p50 là 3.44 ms, thấp hơn cả hai mốc (3.45 ms baseline gốc, 3.96 ms baseline_ctrl). p95 là 4.34 ms, nằm giữa hai mốc (4.00 ms gốc, 4.75 ms ctrl): cao hơn baseline gốc 0.34 ms, thấp hơn baseline_ctrl 0.41 ms. Vì hai baseline lệch nhau 0.75 ms ở p95, tôi không kết luận được hướng thay đổi của p95; dự đoán "p95 tăng nhẹ" không được xác nhận cũng không bị bác bỏ.
+  - Cái giá phải trả: agreement giảm 1.000 → 0.995, nhiều khả năng do nội suy bilinear trên GPU làm tròn khác PIL ở một số ảnh sát ranh giới nhãn. Vẫn trên ngưỡng 0.98.
+  - Độ nhiễu giữa hai phiên, cùng code baseline: train 764.8 → 845.7 img/s (+10.6%), infer 1824.0 → 1616.5 img/s (−11.4%) (từ `bench_baseline.json` và `control/bench_baseline_ctrl.json`). Vì vậy so sánh chính dùng baseline_ctrl cùng VM; các mức tăng so với baseline gốc (1.45×, 2.24×) có lẫn chênh lệch giữa hai phiên.
 
 ## workers8
-- Nút thắt trước khi sửa: (xác nhận bằng số của gpu_prep) kiểm tra xem nạp dữ liệu có còn là nút thắt không
+- Nút thắt trước khi sửa: sau gpu_prep, chờ dữ liệu chỉ còn 0.28 ms/step (~1.5% của 19.32 ms), nên nạp dữ liệu không còn là nút thắt; kiểm tra xem thêm worker có giúp hay làm chậm
 - Thay đổi (một thứ): NUM_WORKERS 0 → 8
 - Kỳ vọng: không giúp: máy chỉ có 2 vCPU, dữ liệu đã nằm trong RAM, thêm chi phí tạo process và truyền dữ liệu
 - Số trước / sau: train ___ → ___ img/s; loss ___ → ___; infer ___ → ___ img/s; p95 ___ → ___ ms; cold ___ → ___ s; agreement ___ → ___ (so với gpu_prep)
 - Vì sao: (điền sau khi đo)
 
 ## amp
-- Nút thắt trước khi sửa: (xác nhận bằng số của gpu_prep) compute fp32; baseline move + compute 17.39 ms/step
+- Nút thắt trước khi sửa: move + compute chiếm ~98.5% bước train (19.04/19.32 ms) và infer_step chiếm 91% thời gian infer, tất cả chạy fp32
 - Thay đổi (một thứ): mixed precision fp16: autocast cho train (kèm GradScaler) và infer; NUM_WORKERS trả về 0
 - Kỳ vọng: compute nhanh hơn nhờ tensor core của T4, mức tăng ở batch 16 có thể nhỏ; loss ≤ 2.196, agreement ≥ 0.98
 - Số trước / sau: train ___ → ___ img/s; loss ___ → ___; infer ___ → ___ img/s; p95 ___ → ___ ms; cold ___ → ___ s; agreement ___ → ___ (so với gpu_prep)
@@ -31,7 +45,7 @@
 - Vì sao: (điền sau khi đo)
 
 ## infer_bs256
-- Nút thắt trước khi sửa: (xác nhận bằng số của no_item) batch 16 chưa tận dụng GPU
+- Nút thắt trước khi sửa: infer đã ở mức 88% trần forward của batch 16 (3.44 ms/batch); nghi vấn batch 16 quá nhỏ để GPU chạy hết công suất, cần đo
 - Thay đổi (một thứ): INFER_BATCH 16 → 256
 - Kỳ vọng: infer img/s tăng rõ, p95 mỗi batch tăng
 - Số trước / sau: train ___ → ___ img/s; loss ___ → ___; infer ___ → ___ img/s; p95 ___ → ___ ms; cold ___ → ___ s; agreement ___ → ___ (so với no_item)
