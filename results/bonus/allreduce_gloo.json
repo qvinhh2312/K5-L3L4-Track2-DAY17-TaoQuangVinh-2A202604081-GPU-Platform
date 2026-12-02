@@ -1,0 +1,176 @@
+{
+  "what": "gloo all-reduce (CPU, loopback) vs ring formula t = 2(N-1)/N * S / B",
+  "time": 1796164259.2082198,
+  "env": {
+    "python": "3.12.5",
+    "torch": "2.15.0+cpu",
+    "os": "Windows-11-10.0.26200-SP0",
+    "cpu_count": 12,
+    "backend": "gloo"
+  },
+  "params": {
+    "ns": [
+      2,
+      3,
+      4
+    ],
+    "sizes_bytes": [
+      1048576,
+      4194304,
+      16777216,
+      67108864
+    ],
+    "iters": 20,
+    "warmup": 5
+  },
+  "fit": {
+    "B_bytes_per_s": 377213868.6492215,
+    "r2": 0.7456178789118681
+  },
+  "rows": [
+    {
+      "n": 2,
+      "size_bytes": 1048576,
+      "ring_bytes": 1048576.0,
+      "median_s": 0.0009963999982574023,
+      "min_s": 0.0006403999868780375,
+      "max_s": 0.007421200003591366,
+      "correct": true,
+      "predicted_s": 0.002779791749849715,
+      "measured_over_predicted": 0.3584441166541598,
+      "effective_B_GBps": 1.0523645140845523
+    },
+    {
+      "n": 2,
+      "size_bytes": 4194304,
+      "ring_bytes": 4194304.0,
+      "median_s": 0.007844749998184852,
+      "min_s": 0.006049500007065944,
+      "max_s": 0.03885850000369828,
+      "correct": true,
+      "predicted_s": 0.01111916699939886,
+      "measured_over_predicted": 0.7055159796241001,
+      "effective_B_GBps": 0.534663819875776
+    },
+    {
+      "n": 2,
+      "size_bytes": 16777216,
+      "ring_bytes": 16777216.0,
+      "median_s": 0.07043315000191797,
+      "min_s": 0.02769770000304561,
+      "max_s": 0.12114089999522548,
+      "correct": true,
+      "predicted_s": 0.04447666799759544,
+      "measured_over_predicted": 1.5835977192744255,
+      "effective_B_GBps": 0.23820056322261804
+    },
+    {
+      "n": 2,
+      "size_bytes": 67108864,
+      "ring_bytes": 67108864.0,
+      "median_s": 0.3341689500011853,
+      "min_s": 0.20717700000386685,
+      "max_s": 0.4377015000063693,
+      "correct": true,
+      "predicted_s": 0.17790667199038177,
+      "measured_over_predicted": 1.878338492101362,
+      "effective_B_GBps": 0.2008231584644892
+    },
+    {
+      "n": 3,
+      "size_bytes": 1048576,
+      "ring_bytes": 1398101.3333333333,
+      "median_s": 0.0013184000054025091,
+      "min_s": 0.0010383000044384971,
+      "max_s": 0.002558299995143898,
+      "correct": true,
+      "predicted_s": 0.00370638899979962,
+      "measured_over_predicted": 0.35571010098340633,
+      "effective_B_GBps": 1.0604530700881567
+    },
+    {
+      "n": 3,
+      "size_bytes": 4194304,
+      "ring_bytes": 5592405.333333333,
+      "median_s": 0.007452749996446073,
+      "min_s": 0.006786600002669729,
+      "max_s": 0.008538900001440197,
+      "correct": true,
+      "predicted_s": 0.01482555599919848,
+      "measured_over_predicted": 0.5026961549940517,
+      "effective_B_GBps": 0.7503814479219261
+    },
+    {
+      "n": 3,
+      "size_bytes": 16777216,
+      "ring_bytes": 22369621.333333332,
+      "median_s": 0.03296869999030605,
+      "min_s": 0.027694100004737265,
+      "max_s": 0.06936959999438841,
+      "correct": true,
+      "predicted_s": 0.05930222399679392,
+      "measured_over_predicted": 0.555943736479233,
+      "effective_B_GBps": 0.6785108706109365
+    },
+    {
+      "n": 3,
+      "size_bytes": 67108864,
+      "ring_bytes": 89478485.33333333,
+      "median_s": 0.15246625000145286,
+      "min_s": 0.10379860000102781,
+      "max_s": 0.19303040001250338,
+      "correct": true,
+      "predicted_s": 0.23720889598717568,
+      "measured_over_predicted": 0.6427509784864718,
+      "effective_B_GBps": 0.5868740480760869
+    },
+    {
+      "n": 4,
+      "size_bytes": 1048576,
+      "ring_bytes": 1572864.0,
+      "median_s": 0.0016909500045585446,
+      "min_s": 0.0013194000057410449,
+      "max_s": 0.011216800005058758,
+      "correct": true,
+      "predicted_s": 0.004169687624774572,
+      "measured_over_predicted": 0.40553397681677966,
+      "effective_B_GBps": 0.9301658805758877
+    },
+    {
+      "n": 4,
+      "size_bytes": 4194304,
+      "ring_bytes": 6291456.0,
+      "median_s": 0.011804949994257186,
+      "min_s": 0.009213500001351349,
+      "max_s": 0.031335499996203,
+      "correct": true,
+      "predicted_s": 0.01667875049909829,
+      "measured_over_predicted": 0.7077838351797038,
+      "effective_B_GBps": 0.5329506692582888
+    },
+    {
+      "n": 4,
+      "size_bytes": 16777216,
+      "ring_bytes": 25165824.0,
+      "median_s": 0.0585695499976282,
+      "min_s": 0.04111859999829903,
+      "max_s": 0.08589329999813344,
+      "correct": true,
+      "predicted_s": 0.06671500199639316,
+      "measured_over_predicted": 0.8779067412872845,
+      "effective_B_GBps": 0.42967419078717695
+    },
+    {
+      "n": 4,
+      "size_bytes": 67108864,
+      "ring_bytes": 100663296.0,
+      "median_s": 0.24251524999272078,
+      "min_s": 0.17321069999889005,
+      "max_s": 0.2913039000122808,
+      "correct": true,
+      "predicted_s": 0.26686000798557263,
+      "measured_over_predicted": 0.908773299616449,
+      "effective_B_GBps": 0.4150802722839964
+    }
+  ]
+}
